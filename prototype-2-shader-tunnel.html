@@ -1,0 +1,430 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Prototype 2 — Raymarched Shader Tunnel (WebGL2)</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  html, body { margin: 0; height: 100%; background: #000; color: #eee;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif; overflow: hidden; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+  #ui {
+    position: fixed; top: 14px; left: 14px; width: 280px;
+    background: rgba(12, 14, 22, 0.78); backdrop-filter: blur(12px);
+    border: 1px solid rgba(255,255,255,0.08); border-radius: 10px;
+    padding: 14px; z-index: 10; font-size: 13px;
+    box-shadow: 0 10px 30px rgba(0,0,0,0.4);
+  }
+  #ui h1 { margin: 0 0 6px; font-size: 14px; font-weight: 600; letter-spacing: 0.02em; }
+  #ui .sub { color: #8aa0b8; font-size: 11px; margin-bottom: 12px; }
+  #ui label { display: block; margin: 10px 0 4px; color: #9ab; font-size: 11px;
+    text-transform: uppercase; letter-spacing: 0.08em; }
+  #ui select, #ui button, #ui input[type=range], #ui input[type=file] { width: 100%; box-sizing: border-box; }
+  #ui select, #ui button {
+    background: #1a2030; color: #eee; border: 1px solid #2a3448; border-radius: 6px;
+    padding: 7px 9px; font-size: 12px; cursor: pointer; outline: none;
+  }
+  #ui button.primary { background: linear-gradient(90deg, #ff5b9a, #ffb45b); border: 0; font-weight: 600; color: #120a12; }
+  #ui button:disabled { opacity: 0.5; cursor: not-allowed; }
+  #ui input[type=range] { accent-color: #ff5b9a; }
+  .row { display: flex; gap: 8px; }
+  .row > * { flex: 1; }
+  #status { margin-top: 10px; padding: 7px 9px; border-radius: 6px;
+    background: #0e1320; border: 1px solid #1d2438; font-size: 11px; color: #9ab; }
+  #status.ok { color: #7fe3b2; border-color: #1f4a39; background: #0c1f18; }
+  #status.err { color: #ff9c9c; border-color: #4a1f1f; background: #1f0c0c; }
+  #fps {
+    position: fixed; top: 14px; right: 14px; z-index: 10;
+    background: rgba(12,14,22,0.78); backdrop-filter: blur(12px);
+    border: 1px solid rgba(255,255,255,0.08); border-radius: 8px;
+    padding: 8px 12px; font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 12px; color: #fba;
+  }
+  .hint { color: #6b7a90; font-size: 10px; margin-top: 8px; line-height: 1.45; }
+</style>
+</head>
+<body>
+<canvas id="glcanvas"></canvas>
+
+<div id="ui">
+  <h1>Shader Tunnel</h1>
+  <div class="sub">Raw WebGL2 · raymarched · FFT texture</div>
+
+  <label>Audio input</label>
+  <select id="inputSel">
+    <option value="none">— Select a source —</option>
+    <option value="mic">Microphone / Line-in</option>
+    <option value="tab">Browser tab audio (Chrome)</option>
+    <option value="file">Local file (MP3/WAV)</option>
+  </select>
+  <input type="file" id="fileInput" accept="audio/*" style="display:none; margin-top:8px;">
+
+  <div class="row" style="margin-top: 10px;">
+    <button id="startBtn" class="primary">Start</button>
+    <button id="stopBtn" disabled>Stop</button>
+  </div>
+
+  <label>Palette</label>
+  <select id="palette">
+    <option value="0">Neon</option>
+    <option value="1">Sunset</option>
+    <option value="2">Ice</option>
+    <option value="3">Toxic</option>
+    <option value="4">Monochrome</option>
+  </select>
+
+  <label>Tunnel speed <span id="spdVal">1.0</span></label>
+  <input type="range" id="speed" min="0" max="3" step="0.05" value="1.0">
+
+  <label>Kaleidoscope <span id="kalVal">6</span></label>
+  <input type="range" id="kaleido" min="1" max="12" step="1" value="6">
+
+  <label>Sensitivity <span id="sensVal">1.0</span></label>
+  <input type="range" id="sens" min="0.2" max="3" step="0.05" value="1.0">
+
+  <div id="status">Idle — pick a source and press Start.</div>
+  <div class="hint">Pure fragment-shader raymarching. Audio drives FFT bins → uploaded every frame as a 1D texture.</div>
+</div>
+
+<div id="fps">-- fps</div>
+
+<script>
+// =============== WebGL2 setup ===============
+const canvas = document.getElementById('glcanvas');
+const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, powerPreference: 'high-performance' });
+if (!gl) { alert('WebGL2 is required.'); throw new Error('no webgl2'); }
+
+function resize() {
+  const dpr = Math.min(window.devicePixelRatio, 2);
+  canvas.width  = Math.floor(innerWidth  * dpr);
+  canvas.height = Math.floor(innerHeight * dpr);
+  gl.viewport(0, 0, canvas.width, canvas.height);
+}
+resize();
+addEventListener('resize', resize);
+
+// =============== Shaders ===============
+const VS = `#version 300 es
+precision highp float;
+out vec2 vUv;
+void main() {
+  // Fullscreen triangle.
+  const vec2 pos[3] = vec2[3](vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
+  vec2 p = pos[gl_VertexID];
+  vUv = p * 0.5 + 0.5;
+  gl_Position = vec4(p, 0.0, 1.0);
+}`;
+
+const FS = `#version 300 es
+precision highp float;
+
+in vec2 vUv;
+out vec4 outColor;
+
+uniform vec2  uRes;
+uniform float uTime;
+uniform float uBass;
+uniform float uMid;
+uniform float uTreble;
+uniform float uBeat;
+uniform float uSpeed;
+uniform float uKaleido;
+uniform float uSensitivity;
+uniform int   uPalette;
+uniform sampler2D uFFT;  // 1D FFT bins in a 1×N texture.
+
+// ---- palette ----
+vec3 palette(float t, int kind) {
+  // Cosine palettes (Iñigo Quílez style).
+  vec3 a, b, c, d;
+  if (kind == 0) { // Neon
+    a = vec3(0.5, 0.5, 0.5); b = vec3(0.5, 0.5, 0.5);
+    c = vec3(1.0, 1.0, 1.0); d = vec3(0.0, 0.33, 0.67);
+  } else if (kind == 1) { // Sunset
+    a = vec3(0.5, 0.3, 0.2); b = vec3(0.5, 0.4, 0.3);
+    c = vec3(1.0, 0.8, 0.5); d = vec3(0.0, 0.25, 0.5);
+  } else if (kind == 2) { // Ice
+    a = vec3(0.3, 0.5, 0.7); b = vec3(0.2, 0.3, 0.5);
+    c = vec3(1.0, 1.0, 1.0); d = vec3(0.0, 0.15, 0.2);
+  } else if (kind == 3) { // Toxic
+    a = vec3(0.4, 0.55, 0.3); b = vec3(0.6, 0.4, 0.6);
+    c = vec3(1.0, 1.2, 0.7); d = vec3(0.0, 0.4, 0.2);
+  } else {                // Monochrome
+    a = vec3(0.6); b = vec3(0.4);
+    c = vec3(1.0); d = vec3(0.0, 0.0, 0.0);
+  }
+  return a + b * cos(6.28318 * (c * t + d));
+}
+
+// FFT sample — returns 0..1 for a given normalized freq [0..1].
+float fft(float x) {
+  return texture(uFFT, vec2(clamp(x, 0.0, 1.0), 0.5)).r;
+}
+
+// Signed distance function for a twisting tunnel.
+float sdTunnel(vec3 p) {
+  // Twist around z so the tunnel corkscrews.
+  float a = p.z * 0.18 + uTime * 0.3 * uSpeed;
+  float s = sin(a), c = cos(a);
+  p.xy = mat2(c, -s, s, c) * p.xy;
+
+  // Kaleidoscopic angular domain repetition.
+  float k = float(int(uKaleido));
+  float ang = atan(p.y, p.x);
+  float r   = length(p.xy);
+  ang = mod(ang, 6.28318 / k) - 3.14159 / k;
+  vec2 q = vec2(cos(ang), sin(ang)) * r;
+  p.xy = q;
+
+  // Base tunnel radius, audio-modulated by FFT bin derived from ring index.
+  float ring = fract(p.z * 0.25 + uTime * 0.6 * uSpeed);
+  float bin  = fft(ring);
+  float radius = 1.4 + 0.65 * bin * uSensitivity
+               + 0.25 * uBass * uSensitivity
+               + 0.15 * uBeat;
+  // Scalloped surface.
+  radius -= 0.12 * sin(p.z * 2.2 + uTime * 2.0) * (0.4 + uMid);
+  return radius - length(p.xy);
+}
+
+// Raymarch the tunnel.
+void main() {
+  vec2 uv = (gl_FragCoord.xy - 0.5 * uRes) / uRes.y;
+
+  // Camera
+  vec3 ro = vec3(0.0, 0.0, -uTime * 2.0 * uSpeed);
+  vec3 rd = normalize(vec3(uv, 1.2));
+
+  // Slight camera sway from treble.
+  ro.xy += 0.15 * vec2(sin(uTime * 0.5), cos(uTime * 0.42)) * (0.5 + uTreble * uSensitivity);
+
+  float t = 0.0;
+  float glow = 0.0;
+  vec3 hit = vec3(0.0);
+  bool hitSurface = false;
+
+  // Raymarch.
+  for (int i = 0; i < 96; i++) {
+    vec3 p = ro + rd * t;
+    float d = sdTunnel(p);
+    glow += exp(-abs(d) * 4.0) * 0.02;
+    if (d < 0.002) { hit = p; hitSurface = true; break; }
+    t += max(d * 0.6, 0.01);
+    if (t > 40.0) break;
+  }
+
+  // Color from distance + ring position + palette.
+  vec3 p = hit;
+  float ring = fract(p.z * 0.25 + uTime * 0.6 * uSpeed);
+  float paletteT = ring + uTime * 0.05 + 0.2 * uBass;
+  vec3 col = palette(paletteT, uPalette);
+
+  // Darken far hits, brighten near hits.
+  float shade = 1.0 - smoothstep(0.0, 18.0, t);
+  col *= 0.2 + 0.9 * shade;
+
+  // Emissive glow from the accumulated proximity term.
+  col += palette(uTime * 0.1, uPalette) * glow * (1.0 + uMid);
+
+  // Beat flash — quick saturation+brightness kick.
+  col = mix(col, col * (1.0 + 2.0 * uBeat), 0.7);
+
+  // Bass-driven vignette pulse.
+  float vig = smoothstep(1.3, 0.4, length(uv)) ;
+  col *= mix(0.55, 1.0, vig) * (1.0 + 0.4 * uBass * uSensitivity);
+
+  // Subtle film grain.
+  float grain = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898,78.233))) * 43758.5453);
+  col += (grain - 0.5) * 0.03;
+
+  outColor = vec4(pow(max(col, 0.0), vec3(0.88)), 1.0);
+}`;
+
+function compile(type, src) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS))
+    throw new Error('Shader compile:\n' + gl.getShaderInfoLog(s) + '\n\n' + src);
+  return s;
+}
+function link(vs, fs) {
+  const p = gl.createProgram();
+  gl.attachShader(p, vs); gl.attachShader(p, fs); gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS))
+    throw new Error('Program link: ' + gl.getProgramInfoLog(p));
+  return p;
+}
+const program = link(compile(gl.VERTEX_SHADER, VS), compile(gl.FRAGMENT_SHADER, FS));
+gl.useProgram(program);
+
+// Uniform locations.
+const U = {};
+for (const name of ['uRes','uTime','uBass','uMid','uTreble','uBeat','uSpeed','uKaleido','uSensitivity','uPalette','uFFT'])
+  U[name] = gl.getUniformLocation(program, name);
+
+// FFT texture.
+const FFT_BINS = 128;
+const fftTex = gl.createTexture();
+gl.activeTexture(gl.TEXTURE0);
+gl.bindTexture(gl.TEXTURE_2D, fftTex);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, FFT_BINS, 1, 0, gl.RED, gl.UNSIGNED_BYTE, new Uint8Array(FFT_BINS));
+gl.uniform1i(U.uFFT, 0);
+
+// VAO (empty — we draw a hardcoded triangle in the VS).
+const vao = gl.createVertexArray();
+gl.bindVertexArray(vao);
+
+// =============== Audio engine (same shape as P1) ===============
+class AudioEngine {
+  constructor() {
+    this.ctx = null; this.analyser = null; this.stream = null; this.source = null;
+    this.fftSize = 2048; this.freq = null;
+    this.bands = { bass: 0, mid: 0, treble: 0, beat: 0 };
+    this.beatEnv = 0; this.lastBass = 0;
+  }
+  async startMic() {
+    const s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+    this._wire(s); return s;
+  }
+  async startTab() {
+    const s = await navigator.mediaDevices.getDisplayMedia({
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+      video: { width: 2, height: 2, frameRate: 1 }
+    });
+    if (!s.getAudioTracks().length) { s.getTracks().forEach(t => t.stop()); throw new Error('No audio track — tick "Share tab audio".'); }
+    s.getVideoTracks().forEach(t => t.stop());
+    this._wire(s); return s;
+  }
+  async startFile(file) {
+    const ctx = this._ctx();
+    const buf = await file.arrayBuffer();
+    const audio = await ctx.decodeAudioData(buf);
+    const src = ctx.createBufferSource(); src.buffer = audio; src.loop = true;
+    this._wireNode(src, true); src.start(); this.source = src;
+  }
+  _ctx() { if (!this.ctx) this.ctx = new (window.AudioContext || window.webkitAudioContext)(); return this.ctx; }
+  _wire(stream) {
+    const src = this._ctx().createMediaStreamSource(stream); this.stream = stream; this._wireNode(src, false);
+  }
+  _wireNode(node, toDest) {
+    const ctx = this._ctx();
+    this.analyser = ctx.createAnalyser();
+    this.analyser.fftSize = this.fftSize;
+    this.analyser.smoothingTimeConstant = 0.8;
+    node.connect(this.analyser);
+    if (toDest) this.analyser.connect(ctx.destination);
+    this.freq = new Uint8Array(this.analyser.frequencyBinCount);
+  }
+  stop() {
+    if (this.source) { try { this.source.stop(); } catch(e){} this.source = null; }
+    if (this.stream) { this.stream.getTracks().forEach(t => t.stop()); this.stream = null; }
+    if (this.analyser) { try { this.analyser.disconnect(); } catch(e){} this.analyser = null; }
+  }
+  update(dt) {
+    if (!this.analyser) { this.bands = { bass:0, mid:0, treble:0, beat:0 }; return this.bands; }
+    this.analyser.getByteFrequencyData(this.freq);
+    const n = this.analyser.frequencyBinCount, sr = this.ctx.sampleRate, binHz = sr / 2 / n;
+    const avg = (lo, hi) => {
+      const a = Math.max(1, Math.floor(lo / binHz)), b = Math.min(n-1, Math.ceil(hi / binHz));
+      let s = 0; for (let i=a;i<b;i++) s += this.freq[i];
+      return (s / (b-a)) / 255;
+    };
+    const bass = avg(20,200), mid = avg(200,2000), treble = avg(2000,8000);
+    const delta = Math.max(0, bass - this.lastBass);
+    this.beatEnv = Math.max(this.beatEnv * Math.exp(-dt * 4), delta * 2.4);
+    this.lastBass = this.lastBass * 0.92 + bass * 0.08;
+    this.bands = { bass, mid, treble, beat: Math.min(1, this.beatEnv) };
+    return this.bands;
+  }
+  // Map the analyser's 1024 bins to our 128 tunnel bins (log-spaced).
+  buildFFTTexture(out) {
+    if (!this.analyser) { out.fill(0); return; }
+    const n = this.analyser.frequencyBinCount;
+    const bins = out.length;
+    for (let i = 0; i < bins; i++) {
+      // Log scale: low bins get more resolution.
+      const t = i / (bins - 1);
+      const lo = Math.floor(Math.pow(t, 1.8) * (n - 2));
+      const hi = Math.floor(Math.pow((i+1) / bins, 1.8) * (n - 1));
+      let s = 0;
+      const span = Math.max(1, hi - lo);
+      for (let j = lo; j < lo + span; j++) s += this.freq[j];
+      out[i] = Math.min(255, Math.round(s / span));
+    }
+  }
+}
+
+// =============== UI ===============
+const audio = new AudioEngine();
+const $ = id => document.getElementById(id);
+const statusEl = $('status');
+const setStatus = (m, c='') => { statusEl.textContent = m; statusEl.className = c; };
+
+$('inputSel').addEventListener('change', e => { if (e.target.value === 'file') $('fileInput').click(); });
+let fileChosen = null;
+$('fileInput').addEventListener('change', e => { fileChosen = e.target.files[0] || null; });
+
+let speed = 1.0, kaleido = 6, sens = 1.0, paletteIdx = 0;
+$('speed').addEventListener('input', e => { speed = +e.target.value; $('spdVal').textContent = speed.toFixed(2); });
+$('kaleido').addEventListener('input', e => { kaleido = +e.target.value; $('kalVal').textContent = kaleido; });
+$('sens').addEventListener('input', e => { sens = +e.target.value; $('sensVal').textContent = sens.toFixed(2); });
+$('palette').addEventListener('change', e => { paletteIdx = +e.target.value; });
+
+$('startBtn').addEventListener('click', async () => {
+  const kind = $('inputSel').value;
+  try {
+    if (kind === 'mic') { await audio.startMic(); setStatus('Live from microphone.', 'ok'); }
+    else if (kind === 'tab') { await audio.startTab(); setStatus('Live from shared tab.', 'ok'); }
+    else if (kind === 'file') {
+      if (!fileChosen) { $('fileInput').click(); setStatus('Pick an audio file first.', 'err'); return; }
+      await audio.startFile(fileChosen); setStatus('Playing: ' + fileChosen.name, 'ok');
+    } else { setStatus('Pick a source.', 'err'); return; }
+    $('startBtn').disabled = true; $('stopBtn').disabled = false;
+  } catch (e) { console.error(e); setStatus('Error: ' + e.message, 'err'); }
+});
+$('stopBtn').addEventListener('click', () => {
+  audio.stop(); setStatus('Stopped.'); $('startBtn').disabled = false; $('stopBtn').disabled = true;
+});
+
+// =============== Render loop ===============
+const fftTexData = new Uint8Array(FFT_BINS);
+let last = performance.now(), frames = 0, fpsLast = last, t0 = last;
+
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  const bands = audio.update(dt);
+  audio.buildFFTTexture(fftTexData);
+
+  gl.bindTexture(gl.TEXTURE_2D, fftTex);
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, FFT_BINS, 1, gl.RED, gl.UNSIGNED_BYTE, fftTexData);
+
+  gl.useProgram(program);
+  gl.uniform2f(U.uRes, canvas.width, canvas.height);
+  gl.uniform1f(U.uTime, (now - t0) / 1000);
+  gl.uniform1f(U.uBass, bands.bass);
+  gl.uniform1f(U.uMid, bands.mid);
+  gl.uniform1f(U.uTreble, bands.treble);
+  gl.uniform1f(U.uBeat, bands.beat);
+  gl.uniform1f(U.uSpeed, speed);
+  gl.uniform1f(U.uKaleido, kaleido);
+  gl.uniform1f(U.uSensitivity, sens);
+  gl.uniform1i(U.uPalette, paletteIdx);
+
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+  frames++;
+  if (now - fpsLast > 500) {
+    $('fps').textContent = (frames * 1000 / (now - fpsLast)).toFixed(0) + ' fps · ' + canvas.width + '×' + canvas.height;
+    frames = 0; fpsLast = now;
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

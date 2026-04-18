@@ -1,0 +1,5 @@
+moderngl>=5.10
+pygame>=2.5
+numpy>=1.26
+sounddevice>=0.4.6
+pyrr>=0.10.3
