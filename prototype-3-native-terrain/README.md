@@ -15,6 +15,8 @@ pip install -r requirements.txt
 
 On Windows, PyAudio/sounddevice needs the PortAudio binaries — `sounddevice` bundles them, so `pip install sounddevice` should just work. If you hit a wheel error, try `pip install --upgrade pip setuptools wheel` first.
 
+> **Windows shortcut:** a `run.bat` is included. Double-click it (or run it from any terminal) and it will launch the visualizer against the local `.venv` automatically. No activation step needed. Pass flags the same way: `run.bat --scene sculpture`.
+
 ## Run
 
 ```
