@@ -1,6 +1,6 @@
 # audio-visualizer
 
-Real-time 3D music visualizer. Three prototypes exploring different rendering approaches against the same audio-analysis pipeline (FFT → bass/mid/treble bands + beat envelope).
+Real-time 3D music visualizer. Four prototypes exploring different rendering approaches against the same audio-analysis pipeline (FFT → bass/mid/treble bands + beat envelope).
 
 All three accept the same three audio sources: microphone / line-in, browser tab audio (browser prototypes), and local MP3/WAV. The native prototype can also read any system input device (Stereo Mix, VB-Cable, BlackHole, PulseAudio monitor) so Spotify / Rekordbox / YouTube work without extra drivers.
 
@@ -18,17 +18,21 @@ One full-screen fragment shader doing raymarched SDF geometry. FFT bins uploaded
 
 Native OpenGL 3.3 desktop app, two scenes: a 128×128 heightmap deformed by the FFT, and a morphing icosahedron sculpture. Uses `sounddevice` for direct system audio capture, so latency is materially lower than the browser prototypes (~5–15 ms vs. ~20–50 ms).
 
+### 4. `prototype-4-model-deform.html` — Three.js FFT vertex displacement
+
+A 2,3-torus knot (trefoil) with ~33k vertices deformed along normals every frame by a 128-bin FFT texture. Each section of the knot path reacts to a different frequency band. Bloom + chromatic aberration post-processing. Single file, opens directly in Chrome.
+
 ## Comparison
 
-| | Particle Galaxy | Shader Tunnel | Native Terrain |
-|---|---|---|---|
-| Platform | Browser | Browser | Desktop (Python) |
-| Rendering | Geometry (Points) | Pure shader | Geometry (mesh) |
-| CPU cost | Low | Near zero | Low |
-| GPU cost | Medium | Medium–high | Low |
-| Best for | Density, depth | Abstract / club | DJ / immersive |
-| Audio latency | ~20–50 ms | ~20–50 ms | ~5–15 ms |
-| Extend w/ Spotify Web API | Yes | Yes | Needs auth bridge |
+| | Particle Galaxy | Shader Tunnel | Native Terrain | Model Deform |
+|---|---|---|---|---|
+| Platform | Browser | Browser | Desktop (Python) | Browser |
+| Rendering | Geometry (Points) | Pure shader | Geometry (mesh) | Geometry (mesh) |
+| CPU cost | Low | Near zero | Low | Low |
+| GPU cost | Medium | Medium–high | Low | Medium |
+| Best for | Density, depth | Abstract / club | DJ / immersive | Sculptural / focal |
+| Audio latency | ~20–50 ms | ~20–50 ms | ~5–15 ms | ~20–50 ms |
+| Extend w/ Spotify Web API | Yes | Yes | Needs auth bridge | Yes |
 
 ## Running the browser prototypes
 

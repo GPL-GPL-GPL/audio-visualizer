@@ -1,19 +1,19 @@
 # Audio Visualizer — Design Document
 
-Three self-contained prototypes, each exploring a different rendering philosophy and deployment target. All share the same audio analysis contract: a Web Audio API (or sounddevice) analyser node, an FFT of 2048 samples, and derived bass/mid/treble/beat scalars uploaded to the GPU every frame. The differences are in what the GPU does with that data.
+Four self-contained prototypes, each exploring a different rendering philosophy and deployment target. All share the same audio analysis contract: a Web Audio API (or sounddevice) analyser node, an FFT of 2048 samples, and derived bass/mid/treble/beat scalars uploaded to the GPU every frame. The differences are in what the GPU does with that data.
 
 ---
 
 ## Side-by-side comparison
 
-| | Prototype 1 — Particle Galaxy | Prototype 2 — Shader Tunnel | Prototype 3 — Native Terrain |
-|---|---|---|---|
-| **Stack** | Three.js 0.160 + WebGL2 | Raw WebGL2 (no library) | pygame + moderngl + sounddevice + numpy + pyrr |
-| **Audio input** | Mic, tab capture, local file | Mic, tab capture, local file | System/device mic via sounddevice |
-| **GPU work** | 200k point sprites, vertex-displaced per frame | One fullscreen triangle, 96-step raytrace per pixel | 16,641-vertex terrain mesh *or* subdivided icosphere |
-| **CPU/GPU split** | Minimal CPU; all motion in vertex shader | Minimal CPU; all geometry is implicit | FFT in numpy on CPU, mesh displacement in vertex shader |
-| **Performance ceiling** | ~60fps on any GPU with WebGL2; degrades gracefully to fewer points | Pixel-bound; 4K is the limit; drops below 60fps on low-end iGPUs | 120fps cap; CPU-bound only during audio analysis (negligible) |
-| **Best use case** | Ambient display, long sessions, adjustable aesthetics | Hypnotic background, DJ set backdrop, maximum visual density | Local desktop tool, extensible platform, offline/no-browser use |
+| | Prototype 1 — Particle Galaxy | Prototype 2 — Shader Tunnel | Prototype 3 — Native Terrain | Prototype 4 — Model Deform |
+|---|---|---|---|---|
+| **Stack** | Three.js 0.160 + WebGL2 | Raw WebGL2 (no library) | pygame + moderngl + sounddevice + numpy + pyrr | Three.js 0.160 + WebGL2 |
+| **Audio input** | Mic, tab capture, local file | Mic, tab capture, local file | System/device mic via sounddevice | Mic, tab capture, local file |
+| **GPU work** | 200k point sprites, vertex-displaced per frame | One fullscreen triangle, 96-step raytrace per pixel | 16,641-vertex terrain mesh *or* subdivided icosphere | ~33k-vertex torus knot, vertex-displaced per frame, bloom + CA passes |
+| **CPU/GPU split** | Minimal CPU; all motion in vertex shader | Minimal CPU; all geometry is implicit | FFT in numpy on CPU, mesh displacement in vertex shader | Minimal CPU; FFT texture built in JS, all displacement in vertex shader |
+| **Performance ceiling** | ~60fps on any GPU with WebGL2; degrades gracefully to fewer points | Pixel-bound; 4K is the limit; drops below 60fps on low-end iGPUs | 120fps cap; CPU-bound only during audio analysis (negligible) | ~60fps on any GPU with WebGL2; bloom pass is the limiting factor |
+| **Best use case** | Ambient display, long sessions, adjustable aesthetics | Hypnotic background, DJ set backdrop, maximum visual density | Local desktop tool, extensible platform, offline/no-browser use | Sculptural focal point, art installation, center-stage display |
 
 ---
 
@@ -122,6 +122,43 @@ Optional flags: `--scene sculpture` to start in sculpture mode; `--fullscreen` t
 
 ---
 
+## Prototype 4 — Model Deform
+
+### Architecture
+
+**Audio pipeline.** Identical in contract to Prototypes 1 and 2 — the same `AudioEngine` class with the same three input paths, the same FFT 2048 analyser with `smoothingTimeConstant` 0.78, and the same `buildFFTTexture(out)` method that log-resamples 1024 analyser bins into 128 output bins (`Math.pow(t, 1.8)` index mapping). The resampled data is written each frame into a `Uint8Array` that backs a Three.js `DataTexture` (128×1, `RedFormat`, `UnsignedByteType`). Setting `needsUpdate = true` on the texture each frame triggers an upload to GPU without any buffer reallocation.
+
+**Rendering stack.** Three.js manages the scene graph, camera, and WebGL2 context. The subject is a `THREE.TorusKnotGeometry(1.8, 0.55, 512, 64, 2, 3)` — a 2,3-torus knot (trefoil) with 512 tubular segments and 64 radial segments, yielding approximately 33,000 vertices. The geometry is static on the CPU; all deformation happens in the vertex shader.
+
+The key UV mapping insight: `uv.x` on a `TorusKnotGeometry` runs 0→1 continuously along the tubular path of the knot. This makes it a natural carrier for the FFT spectrum — the shader applies a slight log bias (`pow(uv.x, 0.75)`) and samples the FFT texture at that position, so the bass end of the spectrum deforms one region of the knot and the treble end deforms another. Because the 2,3-knot winds twice around its axis before closing, the same frequency region appears in two spatially separated but topologically connected locations, creating the characteristic doubled spiral deformation pattern.
+
+The vertex shader computes displacement as the sum of three terms: the FFT-driven component (`e × strength × sensitivity`), a slow sinusoidal wobble keyed to both `uv.x` (along the path) and `uv.y` (around the cross-section) that keeps the mesh alive during silence, and a treble-driven micro-ripple that oscillates around the tube cross-section (`sin(uv.y × 4 × 2π + time × 5) × 0.03 × treble`). The final displacement vector is `normal × disp`, added to the vertex position in local space. The original (pre-displacement) normal is passed to the fragment shader for lighting, which is correct for smooth, continuous deformation.
+
+The fragment shader computes a Fresnel term (`pow(1 - dot(N,V), 3.5)`) for silhouette rim glow, applies a HSV color whose hue shifts proportionally to displacement amount plus a slow global time drift, adds a simple key-light diffuse for depth, and overlays a complementary-hue rim color on the Fresnel mask. The complementary hue is `fract(uHue + 0.5)` — exactly opposite on the color wheel — so whatever base hue is selected, the silhouette rim is always high-contrast.
+
+Post-processing uses two passes: `UnrealBloomPass` (strength 1.1, radius 0.6, threshold 0.0) catches the bright rim and peak-displacement regions and builds halos, and a custom `ShaderPass` implements chromatic aberration by offsetting the R channel outward from screen center and the B channel inward by `(vUv - 0.5) × (0.003 + beat × 0.018)`. The CA amount is negligible at rest but snaps visibly on drum hits, giving the beat detector a direct perceptual outlet.
+
+**Performance characteristics.** At ~33k vertices plus two post-processing passes, the bottleneck is almost always the bloom pass rather than vertex throughput. On a mid-range GPU at 1440p this is solidly above 60fps. On an integrated GPU the bloom pass at full resolution is the risk; halving the pixel ratio cap from 2.0 to 1.5 or reducing `UnrealBloomPass` resolution is the first lever if needed. Unlike Prototype 1, reducing vertex count meaningfully changes the visual quality (fewer tubular segments means visible faceting when the knot deforms), so the tube segment count is less negotiable than P1's particle count.
+
+### UI/UX direction
+
+Prototype 4 occupies the space between Prototype 1's field-of-stars diffusion and Prototype 2's tunnel immersion — there is one discrete object, centered, rotating slowly, that the viewer can examine from any angle. The visual language is sculptural: a single luminous form in a dark void that changes shape with the music. The slow constant rotation (0.09 rad/s on Y plus a gentle sinusoidal X tilt) means the object is always revealing a new face without requiring user interaction, but OrbitControls lets an engaged viewer lock onto a specific angle.
+
+The hue-by-displacement coloring produces an X-ray-like reading of the audio energy distribution: at rest, the knot is a relatively uniform color; under bass-heavy music, the bass-frequency regions swell outward and shift hue, creating a spatial map of which frequencies are dominant. The complementary Fresnel rim ties the silhouette to the color palette regardless of deformation state, ensuring the form always reads cleanly against the dark background.
+
+The experience category is focal-reactive. It works as a center-stage display behind a performer, as a gallery installation piece, or as a screensaver-grade ambient display — but unlike Prototype 1, it draws the eye to a specific object rather than filling the frame with distributed motion.
+
+### User workflow
+
+1. Open `prototype-4-model-deform.html` in Chrome or Firefox (any browser with WebGL2 and Web Audio).
+2. From the Audio input dropdown, pick your source: Microphone, Browser tab audio, or Local file. Same tab-audio caveat as Prototypes 1 and 2 applies — tick "Share tab audio" in the Chrome share picker.
+3. Click Start. The status bar turns green and confirms the active source.
+4. Drag to orbit the knot, scroll to zoom. The knot rotates on its own; orbit lets you find a preferred viewing angle and hold it.
+5. Adjust the three sliders: Sensitivity scales the audio response globally; Base hue sets the color palette (the complementary rim shifts automatically); Deform strength scales the physical displacement amplitude independently of sensitivity — useful for tuning the visual to quieter or louder material.
+6. Click Stop to disconnect audio. The knot continues rotating and wobbling at rest.
+
+---
+
 ## Tradeoffs and which to pick
 
 **Pick Prototype 1 (Particle Galaxy)** when the session is long and the viewer is passive. The galaxy never needs attention to look good — the camera drifts, the particles orbit, and the additive blending keeps it readable across a wide range of music energy levels. The Three.js dependency is the largest footprint, but it buys reliable cross-browser matrix math, OrbitControls, and the bloom pass without any maintenance cost. The bloom post-processing pass is also the easiest place to extend: additional passes (depth-of-field, glitch, LUT color grade) drop in with two lines. The main limitation is the fixed particle count: 200k is a reasonable ceiling, and you cannot reactively vary geometry topology without rebuilding the buffer.
@@ -130,4 +167,6 @@ Optional flags: `--scene sculpture` to start in sculpture mode; `--fullscreen` t
 
 **Pick Prototype 3 (Native Terrain)** when you need a desktop-first, offline tool with a Python extension path, or when the audio source must be a hardware device rather than a browser media stream. The architecture is the most separation-clean of the three: `AudioEngine` can be replaced by any class that provides `bass`, `mid`, `treble`, `beat`, and `fft_texture_bytes()`. New scenes drop in by subclassing `Scene` and implementing `render()`. The numpy FFT path makes it easy to add pitch detection, onset detection, or MIDI output alongside the existing analysis. The trade-off is distribution: it requires Python plus five native dependencies, which adds friction compared to opening an HTML file. It is also the only prototype without a file-input mode — it is microphone/line-in only.
 
-For building toward a shippable product, Prototype 1 is the best starting point: it has the cleanest separation between the audio engine and the renderer, the most accessible interaction model, and the lowest dependency risk. Prototype 3 is the best platform for adding analysis intelligence (pitch, chord detection, BPM grid) because numpy is the right tool for that work. Prototype 2 is a specialized aesthetic choice — breathtaking in the right context, brittle to extend.
+**Pick Prototype 4 (Model Deform)** when the context is a single focal object — a live performance backdrop where the performer stands in front of the screen, a gallery piece where viewers circle the display, or any context where a clearly-shaped form communicates better than an abstract field or tunnel. Swapping the torus knot for a different geometry (a skull, a custom GLTF mesh, a procedurally generated head) requires only changing the `TorusKnotGeometry` constructor and re-checking that the geometry has UVs with the same `uv.x`-along-path convention. The post-processing pipeline (bloom + CA) is the most compositional of the four prototypes: additional passes slot in cleanly.
+
+For building toward a shippable product, Prototype 1 is the best starting point: it has the cleanest separation between the audio engine and the renderer, the most accessible interaction model, and the lowest dependency risk. Prototype 3 is the best platform for adding analysis intelligence (pitch, chord detection, BPM grid) because numpy is the right tool for that work. Prototype 2 is a specialized aesthetic choice — breathtaking in the right context, brittle to extend. Prototype 4 is the most natural starting point if the end goal is a named, branded visual identity around a specific 3D form.

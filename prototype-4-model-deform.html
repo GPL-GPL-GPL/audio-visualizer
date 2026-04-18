@@ -1,0 +1,483 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Prototype 4 — Model Deform (Three.js)</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  html, body { margin: 0; height: 100%; background: #000; color: #eee;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif; overflow: hidden; }
+  canvas { display: block; }
+  #ui {
+    position: fixed; top: 14px; left: 14px; width: 280px;
+    background: rgba(12, 14, 22, 0.78); backdrop-filter: blur(12px);
+    border: 1px solid rgba(255,255,255,0.08); border-radius: 10px;
+    padding: 14px; z-index: 10; font-size: 13px;
+    box-shadow: 0 10px 30px rgba(0,0,0,0.4);
+  }
+  #ui h1 { margin: 0 0 6px; font-size: 14px; font-weight: 600; letter-spacing: 0.02em; }
+  #ui .sub { color: #8aa0b8; font-size: 11px; margin-bottom: 12px; }
+  #ui label { display: block; margin: 10px 0 4px; color: #9ab; font-size: 11px;
+    text-transform: uppercase; letter-spacing: 0.08em; }
+  #ui select, #ui button, #ui input[type=range], #ui input[type=file] {
+    width: 100%; box-sizing: border-box;
+  }
+  #ui select, #ui button {
+    background: #1a2030; color: #eee; border: 1px solid #2a3448; border-radius: 6px;
+    padding: 7px 9px; font-size: 12px; cursor: pointer; outline: none;
+  }
+  #ui button.primary { background: linear-gradient(90deg, #00c896, #00a8e8); border: 0; font-weight: 600; color: #001a14; }
+  #ui button:hover { border-color: #4a5680; }
+  #ui button:disabled { opacity: 0.5; cursor: not-allowed; }
+  #ui input[type=range] { accent-color: #00c896; }
+  .row { display: flex; gap: 8px; }
+  .row > * { flex: 1; }
+  #status { margin-top: 10px; padding: 7px 9px; border-radius: 6px;
+    background: #0e1320; border: 1px solid #1d2438; font-size: 11px; color: #9ab; }
+  #status.ok  { color: #7fe3b2; border-color: #1f4a39; background: #0c1f18; }
+  #status.err { color: #ff9c9c; border-color: #4a1f1f; background: #1f0c0c; }
+  #fps {
+    position: fixed; top: 14px; right: 14px; z-index: 10;
+    background: rgba(12,14,22,0.78); backdrop-filter: blur(12px);
+    border: 1px solid rgba(255,255,255,0.08); border-radius: 8px;
+    padding: 8px 12px; font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 12px; color: #7ce;
+  }
+  #meters {
+    position: fixed; bottom: 14px; left: 14px; z-index: 10;
+    background: rgba(12,14,22,0.78); backdrop-filter: blur(12px);
+    border: 1px solid rgba(255,255,255,0.08); border-radius: 8px;
+    padding: 10px 12px; display: flex; gap: 14px;
+    font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px;
+  }
+  .meter { display: flex; flex-direction: column; align-items: center; width: 48px; }
+  .meter .bar { width: 8px; height: 56px; background: #1a2030; border-radius: 3px; overflow: hidden;
+    display: flex; align-items: flex-end; margin: 4px 0; }
+  .meter .fill { width: 100%; background: linear-gradient(180deg, #00c896, #00a8e8); transition: height 40ms linear; }
+  .meter .label { color: #9ab; font-size: 10px; text-transform: uppercase; letter-spacing: 0.08em; }
+  .hint { color: #6b7a90; font-size: 10px; margin-top: 8px; line-height: 1.45; }
+</style>
+</head>
+<body>
+
+<div id="ui">
+  <h1>Model Deform</h1>
+  <div class="sub">Three.js · 2,3-torus knot · FFT vertex displacement</div>
+
+  <label>Audio input</label>
+  <select id="inputSel">
+    <option value="none">— Select a source —</option>
+    <option value="mic">Microphone / Line-in</option>
+    <option value="tab">Browser tab audio (Chrome)</option>
+    <option value="file">Local file (MP3/WAV)</option>
+  </select>
+  <input type="file" id="fileInput" accept="audio/*" style="display:none; margin-top:8px;">
+
+  <div class="row" style="margin-top:10px;">
+    <button id="startBtn" class="primary">Start</button>
+    <button id="stopBtn" disabled>Stop</button>
+  </div>
+
+  <label>Sensitivity <span id="sensVal">1.0</span></label>
+  <input type="range" id="sens" min="0.2" max="3" step="0.05" value="1.0">
+
+  <label>Base hue <span id="hueVal">160°</span></label>
+  <input type="range" id="hue" min="0" max="360" step="1" value="160">
+
+  <label>Deform strength <span id="strVal">1.0</span></label>
+  <input type="range" id="str" min="0.1" max="2.5" step="0.05" value="1.0">
+
+  <div id="status">Idle — pick a source and press Start.</div>
+  <div class="hint">Drag to orbit · scroll to zoom. FFT bins map along the knot path so each frequency band deforms a different region.</div>
+</div>
+
+<div id="fps">-- fps</div>
+
+<div id="meters">
+  <div class="meter">
+    <div class="label">Bass</div>
+    <div class="bar"><div class="fill" id="mBass" style="height:0%"></div></div>
+    <div id="vBass">0</div>
+  </div>
+  <div class="meter">
+    <div class="label">Mid</div>
+    <div class="bar"><div class="fill" id="mMid" style="height:0%"></div></div>
+    <div id="vMid">0</div>
+  </div>
+  <div class="meter">
+    <div class="label">Treble</div>
+    <div class="bar"><div class="fill" id="mTre" style="height:0%"></div></div>
+    <div id="vTre">0</div>
+  </div>
+</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three":          "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/":  "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls }  from 'three/addons/controls/OrbitControls.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass }     from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass }     from 'three/addons/postprocessing/ShaderPass.js';
+
+// ─── Audio engine (same contract as P1 & P2) ─────────────────────────────────
+class AudioEngine {
+  constructor() {
+    this.ctx = null; this.analyser = null; this.source = null; this.stream = null;
+    this.fftSize = 2048; this.freq = null;
+    this.bands = { bass: 0, mid: 0, treble: 0, beat: 0 };
+    this.beatEnv = 0; this.lastBass = 0;
+  }
+  async startMic() {
+    const s = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+    });
+    this._wire(s); return s;
+  }
+  async startTab() {
+    const s = await navigator.mediaDevices.getDisplayMedia({
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+      video: { width: 2, height: 2, frameRate: 1 }
+    });
+    if (!s.getAudioTracks().length) {
+      s.getTracks().forEach(t => t.stop());
+      throw new Error('No audio track — when sharing, tick "Share tab audio".');
+    }
+    s.getVideoTracks().forEach(t => t.stop());
+    this._wire(s); return s;
+  }
+  async startFile(file) {
+    const ctx = this._ctx();
+    const buf = await file.arrayBuffer();
+    const audio = await ctx.decodeAudioData(buf);
+    const src = ctx.createBufferSource();
+    src.buffer = audio; src.loop = true;
+    this._wireNode(src, true); src.start(); this.source = src;
+  }
+  _ctx() {
+    if (!this.ctx) this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+    return this.ctx;
+  }
+  _wire(stream) {
+    const src = this._ctx().createMediaStreamSource(stream);
+    this.stream = stream; this._wireNode(src, false);
+  }
+  _wireNode(node, toDest) {
+    const ctx = this._ctx();
+    this.analyser = ctx.createAnalyser();
+    this.analyser.fftSize = this.fftSize;
+    this.analyser.smoothingTimeConstant = 0.78;
+    node.connect(this.analyser);
+    if (toDest) this.analyser.connect(ctx.destination);
+    this.freq = new Uint8Array(this.analyser.frequencyBinCount);
+  }
+  stop() {
+    if (this.source)   { try { this.source.stop(); }      catch(e) {} this.source   = null; }
+    if (this.stream)   { this.stream.getTracks().forEach(t => t.stop()); this.stream = null; }
+    if (this.analyser) { try { this.analyser.disconnect(); } catch(e) {} this.analyser = null; }
+  }
+  update(dt) {
+    if (!this.analyser) return this.bands;
+    this.analyser.getByteFrequencyData(this.freq);
+    const n = this.analyser.frequencyBinCount, sr = this.ctx.sampleRate, hz = sr / 2 / n;
+    const avg = (lo, hi) => {
+      const a = Math.max(1, Math.floor(lo / hz)), b = Math.min(n - 1, Math.ceil(hi / hz));
+      let s = 0; for (let i = a; i < b; i++) s += this.freq[i];
+      return (s / (b - a)) / 255;
+    };
+    const bass = avg(20, 200), mid = avg(200, 2000), treble = avg(2000, 8000);
+    const delta = Math.max(0, bass - this.lastBass);
+    this.beatEnv  = Math.max(this.beatEnv * Math.exp(-dt * 4), delta * 2.2);
+    this.lastBass = this.lastBass * 0.92 + bass * 0.08;
+    this.bands = { bass, mid, treble, beat: Math.min(1, this.beatEnv) };
+    return this.bands;
+  }
+  // Resample 1024 analyser bins → 128 log-spaced bins for the GPU texture.
+  buildFFTTexture(out) {
+    if (!this.analyser) { out.fill(0); return; }
+    const n = this.analyser.frequencyBinCount, bins = out.length;
+    for (let i = 0; i < bins; i++) {
+      const lo   = Math.floor(Math.pow(i       / bins, 1.8) * (n - 2));
+      const hi   = Math.floor(Math.pow((i + 1) / bins, 1.8) * (n - 1));
+      const span = Math.max(1, hi - lo);
+      let s = 0; for (let j = lo; j < lo + span; j++) s += this.freq[j];
+      out[i] = Math.min(255, Math.round(s / span));
+    }
+  }
+}
+
+// ─── Renderer ────────────────────────────────────────────────────────────────
+const canvas = document.createElement('canvas');
+document.body.appendChild(canvas);
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.setClearColor(0x000308, 1);
+
+const scene  = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.1, 200);
+camera.position.set(0, 0.8, 9);
+
+const controls = new OrbitControls(camera, canvas);
+controls.enableDamping = true;
+controls.dampingFactor = 0.06;
+controls.minDistance   = 3;
+controls.maxDistance   = 40;
+
+// ─── FFT texture (128 × 1, single channel) ───────────────────────────────────
+const FFT_BINS = 128;
+const fftData  = new Uint8Array(FFT_BINS);
+const fftTex   = new THREE.DataTexture(fftData, FFT_BINS, 1, THREE.RedFormat, THREE.UnsignedByteType);
+fftTex.minFilter   = THREE.LinearFilter;
+fftTex.magFilter   = THREE.LinearFilter;
+fftTex.needsUpdate = true;
+
+// ─── Torus knot ───────────────────────────────────────────────────────────────
+// 2,3-torus knot (trefoil). 512 tubular × 64 radial ≈ 33k vertices.
+// uv.x runs 0→1 along the tube path — maps directly to FFT bins so each
+// revolution of the knot reacts to a different slice of the spectrum.
+const geom = new THREE.TorusKnotGeometry(1.8, 0.55, 512, 64, 2, 3);
+
+const uniforms = {
+  uFFT:         { value: fftTex },
+  uTime:        { value: 0 },
+  uBass:        { value: 0 },
+  uMid:         { value: 0 },
+  uTreble:      { value: 0 },
+  uBeat:        { value: 0 },
+  uStrength:    { value: 1.0 },
+  uSensitivity: { value: 1.0 },
+  uHue:         { value: 160 / 360 },
+};
+
+const mat = new THREE.ShaderMaterial({
+  uniforms,
+  vertexShader: /* glsl */`
+    uniform sampler2D uFFT;
+    uniform float uTime, uBass, uMid, uTreble, uBeat, uStrength, uSensitivity;
+
+    varying float vDisp;
+    varying vec3  vNorm;
+    varying vec3  vViewPos;
+
+    void main() {
+      // uv.x: 0→1 along tubular path. Slight log bias so bass bins are wider.
+      float t = pow(uv.x, 0.75);
+      float e = texture2D(uFFT, vec2(t, 0.5)).r;
+
+      // Slow sinusoidal wobble — keeps the mesh alive during silence.
+      float wobble = sin(uv.x * 18.0 - uTime * 1.6 + uv.y * 6.28318) * 0.04
+                   + cos(uv.x * 11.0  + uTime * 2.1)                  * 0.025;
+
+      // Treble-driven micro-ripple around the tube cross-section.
+      float tubePulse = sin(uv.y * 6.28318 * 4.0 + uTime * 5.0) * 0.03
+                      * uTreble * uSensitivity;
+
+      float disp = (e * uStrength + wobble + tubePulse) * uSensitivity
+                 + uBass * 0.08 * uStrength * uSensitivity
+                 + uBeat * 0.18 * uStrength;
+
+      vec3 displaced = position + normal * disp;
+      vDisp    = disp;
+      vNorm    = normalMatrix * normal;
+      vec4 mv  = modelViewMatrix * vec4(displaced, 1.0);
+      vViewPos = mv.xyz;
+      gl_Position = projectionMatrix * mv;
+    }
+  `,
+  fragmentShader: /* glsl */`
+    precision highp float;
+    uniform float uHue, uBeat, uTime;
+
+    varying float vDisp;
+    varying vec3  vNorm;
+    varying vec3  vViewPos;
+
+    vec3 hsv(vec3 c) {
+      vec4 K = vec4(1.0, 2.0/3.0, 1.0/3.0, 3.0);
+      vec3 p = abs(fract(c.xxx + K.xyz) * 6.0 - K.www);
+      return c.z * mix(K.xxx, clamp(p - K.xxx, 0.0, 1.0), c.y);
+    }
+
+    void main() {
+      vec3 N = normalize(vNorm);
+      vec3 V = normalize(-vViewPos);
+
+      // Fresnel: silhouette rim brightens at grazing angles.
+      float fresnel = pow(1.0 - max(0.0, dot(N, V)), 3.5);
+
+      // Hue drifts with displacement amount and creeps over time.
+      float hue = fract(uHue + vDisp * 1.2 + uTime * 0.015);
+
+      // Simple key-light diffuse for depth readability.
+      vec3 L = normalize(vec3(0.5, 0.8, 0.4));
+      float diff = max(0.1, dot(N, L));
+
+      vec3 col = hsv(vec3(hue, 0.7 - vDisp * 0.15, 0.6 + vDisp * 0.7)) * diff;
+
+      // Complementary hue on the silhouette rim.
+      col += hsv(vec3(fract(uHue + 0.5), 0.9, 1.2)) * fresnel * (0.7 + uBeat);
+
+      // Beat flash.
+      col += vec3(uBeat) * 0.22;
+
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `,
+});
+
+const knot = new THREE.Mesh(geom, mat);
+scene.add(knot);
+
+// Faint central glow so the origin reads as a light source.
+const coreMesh = new THREE.Mesh(
+  new THREE.SphereGeometry(1.0, 24, 24),
+  new THREE.MeshBasicMaterial({
+    color: 0xffffff, transparent: true, opacity: 0.04,
+    blending: THREE.AdditiveBlending, depthWrite: false
+  })
+);
+scene.add(coreMesh);
+
+// ─── Post-processing ─────────────────────────────────────────────────────────
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+
+const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 1.1, 0.6, 0.0);
+composer.addPass(bloom);
+
+// Chromatic aberration — subtle at rest, flares on beats.
+const caPass = new ShaderPass({
+  uniforms: {
+    tDiffuse: { value: null },
+    uBeat:    { value: 0 },
+  },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: `
+    uniform sampler2D tDiffuse;
+    uniform float uBeat;
+    varying vec2 vUv;
+    void main() {
+      vec2 off = (vUv - 0.5) * (0.003 + uBeat * 0.018);
+      float r = texture2D(tDiffuse, vUv + off).r;
+      float g = texture2D(tDiffuse, vUv     ).g;
+      float b = texture2D(tDiffuse, vUv - off).b;
+      gl_FragColor = vec4(r, g, b, 1.0);
+    }
+  `,
+});
+composer.addPass(caPass);
+
+function onResize() {
+  renderer.setSize(innerWidth, innerHeight);
+  composer.setSize(innerWidth, innerHeight);
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  bloom.resolution.set(innerWidth, innerHeight);
+}
+addEventListener('resize', onResize);
+
+// ─── UI wiring ────────────────────────────────────────────────────────────────
+const audio = new AudioEngine();
+const $     = id => document.getElementById(id);
+const setStatus = (msg, cls = '') => { const el = $('status'); el.textContent = msg; el.className = cls; };
+
+$('inputSel').addEventListener('change', e => { if (e.target.value === 'file') $('fileInput').click(); });
+let fileChosen = null;
+$('fileInput').addEventListener('change', e => { fileChosen = e.target.files[0] || null; });
+
+$('sens').addEventListener('input', e => {
+  uniforms.uSensitivity.value = +e.target.value;
+  $('sensVal').textContent = (+e.target.value).toFixed(2);
+});
+$('hue').addEventListener('input', e => {
+  uniforms.uHue.value = +e.target.value / 360;
+  $('hueVal').textContent = e.target.value + '°';
+});
+$('str').addEventListener('input', e => {
+  uniforms.uStrength.value = +e.target.value;
+  $('strVal').textContent = (+e.target.value).toFixed(2);
+});
+
+$('startBtn').addEventListener('click', async () => {
+  const kind = $('inputSel').value;
+  try {
+    if      (kind === 'mic')  { await audio.startMic();        setStatus('Live from microphone.',  'ok'); }
+    else if (kind === 'tab')  { await audio.startTab();        setStatus('Live from shared tab.',  'ok'); }
+    else if (kind === 'file') {
+      if (!fileChosen) { $('fileInput').click(); setStatus('Pick an audio file first.', 'err'); return; }
+      await audio.startFile(fileChosen); setStatus('Playing: ' + fileChosen.name, 'ok');
+    } else { setStatus('Pick a source.', 'err'); return; }
+    $('startBtn').disabled = true; $('stopBtn').disabled = false;
+  } catch (e) { console.error(e); setStatus('Error: ' + e.message, 'err'); }
+});
+$('stopBtn').addEventListener('click', () => {
+  audio.stop(); setStatus('Stopped.'); $('startBtn').disabled = false; $('stopBtn').disabled = true;
+});
+
+// ─── Animation loop ───────────────────────────────────────────────────────────
+const clock = new THREE.Clock();
+let frames = 0, fpsLast = performance.now();
+
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(0.05, clock.getDelta());
+  const b  = audio.update(dt);
+
+  // Rebuild and upload FFT texture.
+  audio.buildFFTTexture(fftData);
+  fftTex.needsUpdate = true;
+
+  // Push audio uniforms.
+  uniforms.uTime.value       += dt;
+  uniforms.uBass.value        = b.bass;
+  uniforms.uMid.value         = b.mid;
+  uniforms.uTreble.value      = b.treble;
+  uniforms.uBeat.value        = b.beat;
+  caPass.uniforms.uBeat.value = b.beat;
+
+  // Steady slow rotation — looks cinematic even at rest.
+  knot.rotation.y += dt * 0.09;
+  knot.rotation.x  = Math.sin(uniforms.uTime.value * 0.05) * 0.28;
+
+  // Camera gently bobs.
+  camera.position.y = 0.8 + Math.sin(uniforms.uTime.value * 0.07) * 1.0;
+  controls.update();
+
+  composer.render();
+
+  // FPS display.
+  frames++;
+  const now = performance.now();
+  if (now - fpsLast > 500) {
+    $('fps').textContent = (frames * 1000 / (now - fpsLast)).toFixed(0) + ' fps · knot';
+    frames = 0; fpsLast = now;
+  }
+
+  // Band meters.
+  $('mBass').style.height = (b.bass   * 100).toFixed(0) + '%';
+  $('mMid').style.height  = (b.mid    * 100).toFixed(0) + '%';
+  $('mTre').style.height  = (b.treble * 100).toFixed(0) + '%';
+  $('vBass').textContent  = b.bass.toFixed(2);
+  $('vMid').textContent   = b.mid.toFixed(2);
+  $('vTre').textContent   = b.treble.toFixed(2);
+}
+
+animate();
+</script>
+</body>
+</html>
