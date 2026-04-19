@@ -16,6 +16,11 @@ Thumbs.db
 dist/
 build/
 
+# Node / JS
+node_modules/
+.vite/
+*.tsbuildinfo
+
 # Local scratch
 /scratch/
 /exports/

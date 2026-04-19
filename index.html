@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Audio Visualizer</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  :root {
+    --panel-bg: rgba(14, 17, 28, 0.78);
+    --panel-border: rgba(255, 255, 255, 0.09);
+    --panel-shadow: 0 10px 32px rgba(0, 0, 0, 0.45);
+    --hdr-grad: linear-gradient(90deg, rgba(91,108,255,0.16), rgba(157,91,255,0.14));
+    --accent: linear-gradient(90deg, #5b6cff, #9d5bff);
+    --text: #e8ebf2;
+    --muted: #8aa0b8;
+    --faint: #6b7a90;
+    --divider: rgba(255, 255, 255, 0.06);
+  }
+
+  html, body { margin: 0; height: 100%; background: #000; color: var(--text); overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif; font-size: 13px; }
+
+  .scene-canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; display: none; }
+  .scene-canvas.active { display: block; }
+
+  /* Shared panel chrome ---------------------------------------------------- */
+  .panel {
+    position: fixed;
+    background: var(--panel-bg);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border: 1px solid var(--panel-border);
+    border-radius: 12px;
+    box-shadow: var(--panel-shadow);
+    z-index: 10;
+    overflow: hidden;
+    color: var(--text);
+  }
+  .panel-header {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 10px 14px;
+    background: var(--hdr-grad);
+    border-bottom: 1px solid var(--divider);
+    user-select: none;
+  }
+  .panel-title {
+    font-size: 12px; font-weight: 600;
+    letter-spacing: 0.06em; text-transform: uppercase;
+    color: #dfe5f0;
+  }
+  .collapse-btn {
+    width: 24px; height: 24px;
+    background: rgba(255,255,255,0.04);
+    border: 1px solid rgba(255,255,255,0.10);
+    border-radius: 6px;
+    color: #bcc7d6;
+    font-size: 14px; line-height: 1; font-weight: 600;
+    cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center;
+    transition: background 120ms, border-color 120ms, color 120ms;
+  }
+  .collapse-btn:hover { background: rgba(255,255,255,0.08); border-color: rgba(255,255,255,0.25); color: #fff; }
+  .panel-body {
+    padding: 14px;
+    max-height: calc(100vh - 80px);
+    overflow-y: auto;
+  }
+  .panel.collapsed .panel-body { display: none; }
+  .panel.collapsed .panel-header { border-bottom: 0; }
+  .panel.collapsed .collapse-btn::before { content: "+"; }
+  .panel:not(.collapsed) .collapse-btn::before { content: "–"; }
+  .panel .collapse-btn { font-size: 0; }
+  .panel .collapse-btn::before { font-size: 16px; }
+
+  /* Left — control panel --------------------------------------------------- */
+  #ui-panel { top: 16px; left: 16px; width: 310px; }
+  #ui-panel .sub { color: var(--muted); font-size: 11px; margin-bottom: 14px; line-height: 1.4; }
+  #ui-panel label { display: block; margin: 12px 0 6px;
+    color: #9ab; font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; font-weight: 500; }
+  #ui-panel select, #ui-panel button, #ui-panel input[type=file] { width: 100%; box-sizing: border-box; }
+  #ui-panel select, #ui-panel button {
+    background: rgba(255,255,255,0.04); color: var(--text);
+    border: 1px solid rgba(255,255,255,0.10); border-radius: 7px;
+    padding: 8px 10px; font-size: 12px; cursor: pointer; outline: none;
+    transition: background 120ms, border-color 120ms;
+  }
+  #ui-panel select:hover, #ui-panel button:hover { background: rgba(255,255,255,0.07); border-color: rgba(255,255,255,0.22); }
+  #ui-panel button.primary {
+    background: var(--accent); border: 0; font-weight: 600; color: #fff;
+    box-shadow: 0 4px 14px rgba(91,108,255,0.3);
+  }
+  #ui-panel button.primary:hover { filter: brightness(1.1); }
+  #ui-panel button:disabled { opacity: 0.4; cursor: not-allowed; }
+  .row { display: flex; gap: 8px; }
+  .row > * { flex: 1; }
+
+  .tabs { display: flex; gap: 5px; margin-top: 4px; }
+  .tabs button {
+    flex: 1; padding: 7px 4px; font-size: 11px; letter-spacing: 0.04em;
+    background: rgba(255,255,255,0.04); color: #aab;
+    border: 1px solid rgba(255,255,255,0.09); border-radius: 7px;
+    transition: background 120ms, border-color 120ms, color 120ms;
+  }
+  .tabs button.active {
+    background: var(--accent); border: 0; color: #fff; font-weight: 600;
+    box-shadow: 0 3px 10px rgba(91,108,255,0.35);
+  }
+
+  #status {
+    margin-top: 12px; padding: 8px 10px; border-radius: 7px;
+    background: rgba(0,0,0,0.25); border: 1px solid rgba(255,255,255,0.05);
+    font-size: 11px; color: var(--muted); line-height: 1.4;
+  }
+  #status.ok  { color: #7fe3b2; border-color: rgba(127,227,178,0.2); background: rgba(31,74,57,0.25); }
+  #status.err { color: #ff9c9c; border-color: rgba(255,156,156,0.2); background: rgba(74,31,31,0.25); }
+
+  .hint { color: var(--faint); font-size: 10.5px; margin-top: 10px; line-height: 1.5; }
+
+  /* Right — Patch (Tweakpane) --------------------------------------------- */
+  #patch-panel { top: 16px; right: 16px; width: 340px; }
+  #patch-panel .panel-body { padding: 10px 10px 14px; max-height: calc(100vh - 80px); }
+  #pane {
+    /* Tweakpane v4 theme variables — integrate with our glass panel. */
+    --tp-base-background-color: transparent;
+    --tp-base-shadow-color:     transparent;
+    --tp-blade-horizontal-padding: 8px;
+    --tp-blade-value-width:     160px;
+
+    --tp-button-background-color:        rgba(255,255,255,0.06);
+    --tp-button-background-color-active: rgba(91,108,255,0.4);
+    --tp-button-background-color-focus:  rgba(91,108,255,0.28);
+    --tp-button-background-color-hover:  rgba(255,255,255,0.12);
+    --tp-button-foreground-color: #f0f3fa;
+
+    --tp-container-background-color:        rgba(255,255,255,0.028);
+    --tp-container-background-color-active: rgba(91,108,255,0.22);
+    --tp-container-background-color-focus:  rgba(91,108,255,0.14);
+    --tp-container-background-color-hover:  rgba(255,255,255,0.06);
+    --tp-container-foreground-color: #e6e8ee;
+
+    --tp-groove-foreground-color: rgba(255,255,255,0.10);
+
+    --tp-input-background-color:        rgba(0,0,0,0.30);
+    --tp-input-background-color-active: rgba(91,108,255,0.25);
+    --tp-input-background-color-focus:  rgba(91,108,255,0.18);
+    --tp-input-background-color-hover:  rgba(0,0,0,0.45);
+    --tp-input-foreground-color: #f0f3fa;
+
+    --tp-label-foreground-color: #9ab;
+
+    --tp-monitor-background-color: rgba(0,0,0,0.30);
+    --tp-monitor-foreground-color: #9ac;
+  }
+  /* Slightly more breathing room + accent-tinted folder headers. */
+  #pane .tp-fldv_t { border-radius: 7px !important; }
+  #pane .tp-rotv { border-radius: 7px; }
+
+  /* Bottom-right — Galaxy Viewfinder -------------------------------------- */
+  #minimap-panel { bottom: 16px; right: 16px; width: 224px; }
+  #minimap-panel canvas {
+    background: radial-gradient(closest-side, rgba(30,35,60,0.6), rgba(0,0,0,0.4));
+    border: 1px solid rgba(255,255,255,0.06);
+  }
+
+  /* Top-right FPS — subtle, sits to the left of patch panel. --------------- */
+  #fps {
+    position: fixed; top: 18px; right: 370px; z-index: 11;
+    background: var(--panel-bg); backdrop-filter: blur(12px);
+    border: 1px solid var(--panel-border); border-radius: 8px;
+    padding: 7px 11px; font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 11.5px; color: #9ac;
+  }
+
+  /* Bottom-left — meters --------------------------------------------------- */
+  #meters-panel { bottom: 16px; left: 16px; }
+  #meters-panel .panel-body { padding: 10px 14px; }
+  #meters { display: flex; gap: 14px;
+    font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; }
+  .meter { display: flex; flex-direction: column; align-items: center; width: 48px; }
+  .meter .bar { width: 8px; height: 56px; background: rgba(0,0,0,0.35);
+    border-radius: 3px; overflow: hidden; display: flex; align-items: flex-end; margin: 4px 0;
+    border: 1px solid rgba(255,255,255,0.04); }
+  .meter .fill { width: 100%; background: var(--accent);
+    transition: height 40ms linear; border-radius: 2px; }
+  .meter .label { color: #9ab; font-size: 10px; text-transform: uppercase; letter-spacing: 0.08em; }
+</style>
+</head>
+<body>
+
+<canvas id="canvas-galaxy" class="scene-canvas active"></canvas>
+<canvas id="canvas-tunnel" class="scene-canvas"></canvas>
+<canvas id="canvas-deform" class="scene-canvas"></canvas>
+<canvas id="canvas-orbit"  class="scene-canvas"></canvas>
+
+<!-- Left: audio input + scene switch + fullscreen -->
+<div id="ui-panel" class="panel">
+  <div class="panel-header">
+    <span class="panel-title">Audio Visualizer</span>
+    <button class="collapse-btn" aria-label="Collapse" title="Collapse"></button>
+  </div>
+  <div class="panel-body">
+    <div class="sub">3 scenes · shared audio · modular routing</div>
+
+    <label>Audio input</label>
+    <select id="inputSel">
+      <option value="none">— Select a source —</option>
+      <option value="mic">Microphone / Line-in</option>
+      <option value="tab">Browser tab audio (Chrome)</option>
+      <option value="file">Local file (MP3/WAV)</option>
+    </select>
+    <input type="file" id="fileInput" accept="audio/*" style="display:none; margin-top:8px;">
+    <div class="row" style="margin-top:10px;">
+      <button id="startBtn" class="primary">Start</button>
+      <button id="stopBtn" disabled>Stop</button>
+    </div>
+
+    <label>Scene</label>
+    <div class="tabs" id="tabs">
+      <button data-scene="galaxy" class="active">Galaxy</button>
+      <button data-scene="tunnel">Tunnel</button>
+      <button data-scene="deform">Deform</button>
+      <button data-scene="orbit">Orbit</button>
+    </div>
+
+    <div class="row" style="margin-top:10px;">
+      <button id="fullscreenBtn">Fullscreen (F)</button>
+    </div>
+
+    <div id="status">Idle — pick a source and press Start.</div>
+    <div class="hint">Click a scene to fly the camera there (Google-Maps style) and trigger a ripple. Drag to orbit. Scroll to zoom. Spin Galaxy fast to flatten the disc (centripetal). Press F for fullscreen.</div>
+  </div>
+</div>
+
+<!-- Right: Patch (Tweakpane) -->
+<div id="patch-panel" class="panel">
+  <div class="panel-header">
+    <span class="panel-title">Patch</span>
+    <button class="collapse-btn" aria-label="Collapse" title="Collapse"></button>
+  </div>
+  <div class="panel-body">
+    <div id="pane"></div>
+  </div>
+</div>
+
+<!-- Bottom-left: audio meters -->
+<div id="meters-panel" class="panel">
+  <div class="panel-header">
+    <span class="panel-title">Audio Meters</span>
+    <button class="collapse-btn" aria-label="Collapse" title="Collapse"></button>
+  </div>
+  <div class="panel-body">
+    <div id="meters">
+      <div class="meter"><div class="label">Bass</div><div class="bar"><div class="fill" id="mBass" style="height:0%"></div></div><div id="vBass">0</div></div>
+      <div class="meter"><div class="label">Mid</div><div class="bar"><div class="fill" id="mMid" style="height:0%"></div></div><div id="vMid">0</div></div>
+      <div class="meter"><div class="label">Treble</div><div class="bar"><div class="fill" id="mTre" style="height:0%"></div></div><div id="vTre">0</div></div>
+    </div>
+  </div>
+</div>
+
+<div id="fps">-- fps</div>
+
+<script type="module" src="/src/main.js"></script>
+</body>
+</html>
