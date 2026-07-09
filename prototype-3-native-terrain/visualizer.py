@@ -9,8 +9,8 @@ Stack: pygame (window + input) + moderngl (OpenGL 3.3 core) + sounddevice (audio
        + numpy (FFT) + pyrr (mat4 math)
 
 Run:    python visualizer.py
-Keys:   Space toggle scene | arrows orbit | +/- sens | h hue | f fullscreen
-        r reset | q/Esc quit
+Keys:   /  or F1  → toggle on-screen help (full list of shortcuts)
+Mouse:  left-drag orbit · scroll wheel zoom
 """
 from __future__ import annotations
 
@@ -62,15 +62,23 @@ class AudioEngine:
         self._stream: sd.InputStream | None = None
 
     def start(self):
+        # WDM-KS on Windows (used by e.g. "Stereo Mix") silently drops callbacks
+        # if the requested channel count doesn't match the device. Query the
+        # device and open with its native channel count, then mono-mix in the
+        # callback.
+        info = sd.query_devices(self.device) if self.device is not None \
+               else sd.query_devices(kind="input")
+        ch = min(2, int(info["max_input_channels"]) or 1)
         self._stream = sd.InputStream(
             device=self.device,
-            channels=1,
+            channels=ch,
             samplerate=self.samplerate,
             blocksize=self.block,
             dtype="float32",
             callback=self._on_audio,
         )
         self._stream.start()
+        print(f"[audio] opened {info['name']!r} · {ch}ch @ {self.samplerate}Hz")
 
     def stop(self):
         if self._stream is not None:
@@ -82,8 +90,8 @@ class AudioEngine:
         if status:
             # xruns etc. — just log and keep going.
             print(f"[audio] {status}", file=sys.stderr)
-        # Mono-mix and shift into ring buffer.
-        mono = indata[:, 0] if indata.ndim > 1 else indata
+        # Mono-mix (mean across channels) and shift into ring buffer.
+        mono = indata.mean(axis=1) if indata.ndim > 1 else indata
         n = len(mono)
         with self._lock:
             self._buf = np.roll(self._buf, -n)
@@ -210,6 +218,152 @@ def make_icosphere(subdiv: int = 3):
 
 
 # ======================================================================
+# UI overlay (pygame surface → textured quad on the moderngl canvas)
+# ======================================================================
+class Overlay:
+    VS = """
+    #version 330 core
+    in vec2 in_pos;
+    in vec2 in_uv;
+    out vec2 vUV;
+    uniform vec4 uRect;  // (x_ndc, y_ndc, w_ndc, h_ndc)
+    void main() {
+        vec2 p = uRect.xy + in_pos * uRect.zw;
+        gl_Position = vec4(p, 0.0, 1.0);
+        vUV = in_uv;
+    }
+    """
+    FS = """
+    #version 330 core
+    in vec2 vUV;
+    out vec4 fragColor;
+    uniform sampler2D uTex;
+    void main() { fragColor = texture(uTex, vUV); }
+    """
+
+    def __init__(self, ctx: moderngl.Context, surface: pygame.Surface):
+        self.ctx = ctx
+        self.prog = ctx.program(vertex_shader=self.VS, fragment_shader=self.FS)
+        quad = np.array([
+            0, 0, 0, 0,
+            1, 0, 1, 0,
+            1, 1, 1, 1,
+            0, 0, 0, 0,
+            1, 1, 1, 1,
+            0, 1, 0, 1,
+        ], dtype=np.float32)
+        self.vbo = ctx.buffer(quad.tobytes())
+        self.vao = ctx.vertex_array(
+            self.prog, [(self.vbo, "2f 2f", "in_pos", "in_uv")]
+        )
+        self.size = surface.get_size()
+        # flip=True so pygame's top row lands at texture v=1 (GL top).
+        data = pygame.image.tostring(surface, "RGBA", True)
+        self.tex = ctx.texture(self.size, 4, data=data)
+        self.tex.filter = (moderngl.LINEAR, moderngl.LINEAR)
+
+    def update(self, surface: pygame.Surface):
+        """Re-upload the quad's texture from a new surface of the same size."""
+        data = pygame.image.tostring(surface, "RGBA", True)
+        self.tex.write(data)
+
+    def draw(self, win_w: int, win_h: int, px: int, py: int):
+        w, h = self.size
+        x_ndc = (px / win_w) * 2.0 - 1.0
+        y_ndc = (py / win_h) * 2.0 - 1.0
+        w_ndc = (w / win_w) * 2.0
+        h_ndc = (h / win_h) * 2.0
+        self.ctx.disable(moderngl.DEPTH_TEST)
+        self.ctx.enable(moderngl.BLEND)
+        self.ctx.blend_func = moderngl.SRC_ALPHA, moderngl.ONE_MINUS_SRC_ALPHA
+        self.tex.use(location=0)
+        self.prog["uTex"].value = 0
+        self.prog["uRect"].value = (x_ndc, y_ndc, w_ndc, h_ndc)
+        self.vao.render(moderngl.TRIANGLES)
+        self.ctx.disable(moderngl.BLEND)
+
+
+HELP_LINES = [
+    ("Space",         "switch scene"),
+    ("Arrows",        "orbit camera"),
+    ("Mouse drag",    "orbit camera"),
+    ("Scroll wheel",  "zoom"),
+    ("+  /  -",       "sensitivity"),
+    ("H",             "cycle hue"),
+    ("R",             "reset camera"),
+    ("F",             "fullscreen"),
+    ("/   or   F1",   "toggle this help"),
+    ("Q   or   Esc",  "quit"),
+]
+
+
+def build_help_surface() -> pygame.Surface:
+    W, H = 380, 24 * len(HELP_LINES) + 60
+    surf = pygame.Surface((W, H), pygame.SRCALPHA)
+    pygame.draw.rect(surf, (12, 14, 22, 220), surf.get_rect(), border_radius=10)
+    pygame.draw.rect(surf, (90, 120, 210, 210), surf.get_rect(), 1, border_radius=10)
+
+    title_font = pygame.font.SysFont("consolas", 15, bold=True)
+    line_font  = pygame.font.SysFont("consolas", 13)
+    surf.blit(title_font.render("CONTROLS", True, (230, 235, 255)), (18, 14))
+
+    y = 44
+    for key, action in HELP_LINES:
+        surf.blit(line_font.render(key,    True, (170, 200, 255)), (20, y))
+        surf.blit(line_font.render(action, True, (215, 220, 230)), (170, y))
+        y += 24
+    return surf
+
+
+METER_SIZE = (230, 104)
+
+
+def build_meter_surface(bass: float, mid: float, treble: float,
+                        beat: float) -> pygame.Surface:
+    W, H = METER_SIZE
+    surf = pygame.Surface((W, H), pygame.SRCALPHA)
+    pygame.draw.rect(surf, (12, 14, 22, 210), surf.get_rect(), border_radius=8)
+    pygame.draw.rect(surf, (90, 120, 210, 200), surf.get_rect(), 1, border_radius=8)
+
+    label_font = pygame.font.SysFont("consolas", 12, bold=True)
+
+    # Header (title flashes on beat so live capture is obvious).
+    flash = int(220 + 35 * min(1.0, beat))
+    surf.blit(label_font.render("AUDIO IN", True, (flash, flash, 255)), (12, 10))
+    beat_dot_color = (int(120 + 135 * beat), int(60 + 80 * beat), int(200 + 55 * beat))
+    pygame.draw.circle(surf, beat_dot_color, (W - 18, 16), 5)
+
+    rows = [("B", bass,   (120, 180, 255)),
+            ("M", mid,    (180, 220, 120)),
+            ("T", treble, (255, 170, 120))]
+    bar_x, bar_w = 32, W - 32 - 14
+    y = 34
+    for label, value, color in rows:
+        surf.blit(label_font.render(label, True, (200, 210, 230)), (14, y))
+        pygame.draw.rect(surf, (40, 48, 68, 255),
+                         (bar_x, y + 2, bar_w, 12), border_radius=3)
+        fill_w = int(max(0.0, min(1.0, value)) * bar_w)
+        if fill_w > 0:
+            pygame.draw.rect(surf, (*color, 255),
+                             (bar_x, y + 2, fill_w, 12), border_radius=3)
+        y += 22
+    return surf
+
+
+def build_hint_surface() -> pygame.Surface:
+    font = pygame.font.SysFont("consolas", 12)
+    t = font.render("/  or  F1   ·   controls", True, (200, 210, 230))
+    pad = 8
+    W = t.get_width() + pad * 2
+    H = t.get_height() + pad * 2
+    surf = pygame.Surface((W, H), pygame.SRCALPHA)
+    pygame.draw.rect(surf, (12, 14, 22, 180), surf.get_rect(), border_radius=6)
+    pygame.draw.rect(surf, (90, 120, 210, 170), surf.get_rect(), 1, border_radius=6)
+    surf.blit(t, (pad, pad))
+    return surf
+
+
+# ======================================================================
 # Scenes
 # ======================================================================
 class Scene(ABC):
@@ -225,6 +379,12 @@ class Scene(ABC):
 
     def upload_fft(self):
         self.fft_tex.write(self.audio.fft_texture_bytes())
+
+    def _set(self, name, value):
+        # GLSL strips unused uniforms; moderngl then raises KeyError on access.
+        u = self.prog.get(name, None)
+        if u is not None:
+            u.value = value
 
     @abstractmethod
     def render(self, t: float, view: np.ndarray, proj: np.ndarray,
@@ -316,19 +476,19 @@ class TerrainScene(Scene):
     def render(self, t, view, proj, sensitivity, hue):
         self.upload_fft()
         self.fft_tex.use(location=0)
-        self.prog["uFFT"].value = 0
+        self._set("uFFT", 0)
         # pyrr stores matrices for row-vector multiplication; uploading them
         # to GLSL (column-major) effectively transposes them, so the
         # combine-order becomes view @ proj.
         mvp = view @ proj
         self.prog["uMVP"].write(mvp.astype("f4").tobytes())
-        self.prog["uTime"].value = t
-        self.prog["uBass"].value = self.audio.bass
-        self.prog["uMid"].value = self.audio.mid
-        self.prog["uTreble"].value = self.audio.treble
-        self.prog["uBeat"].value = self.audio.beat
-        self.prog["uSens"].value = sensitivity
-        self.prog["uHue"].value = hue
+        self._set("uTime", t)
+        self._set("uBass", self.audio.bass)
+        self._set("uMid", self.audio.mid)
+        self._set("uTreble", self.audio.treble)
+        self._set("uBeat", self.audio.beat)
+        self._set("uSens", sensitivity)
+        self._set("uHue", hue)
         self.ctx.enable(moderngl.DEPTH_TEST)
         self.vao.render(moderngl.TRIANGLES)
 
@@ -414,16 +574,16 @@ class SculptureScene(Scene):
     def render(self, t, view, proj, sensitivity, hue):
         self.upload_fft()
         self.fft_tex.use(location=0)
-        self.prog["uFFT"].value = 0
+        self._set("uFFT", 0)
         mvp = view @ proj  # see TerrainScene.render for convention note.
         self.prog["uMVP"].write(mvp.astype("f4").tobytes())
-        self.prog["uTime"].value = t
-        self.prog["uBass"].value = self.audio.bass
-        self.prog["uMid"].value = self.audio.mid
-        self.prog["uTreble"].value = self.audio.treble
-        self.prog["uBeat"].value = self.audio.beat
-        self.prog["uSens"].value = sensitivity
-        self.prog["uHue"].value = hue
+        self._set("uTime", t)
+        self._set("uBass", self.audio.bass)
+        self._set("uMid", self.audio.mid)
+        self._set("uTreble", self.audio.treble)
+        self._set("uBeat", self.audio.beat)
+        self._set("uSens", sensitivity)
+        self._set("uHue", hue)
         self.ctx.enable(moderngl.DEPTH_TEST)
         self.vao.render(moderngl.TRIANGLES)
 
@@ -518,14 +678,17 @@ def main():
     sensitivity = 1.0
     hue = 0.6
 
-    # Overlay font.
+    # Overlays.
     pygame.font.init()
-    font = pygame.font.SysFont("consolas", 16)
-    hud_font = pygame.font.SysFont("consolas", 13)
+    help_overlay = Overlay(ctx, build_help_surface())
+    hint_overlay = Overlay(ctx, build_hint_surface())
+    meter_overlay = Overlay(ctx, build_meter_surface(0, 0, 0, 0))
+    show_help = False
 
     clock = pygame.time.Clock()
     t0 = time.monotonic()
     fullscreen = args.fullscreen
+    mouse_dragging = False
     running = True
 
     while running:
@@ -550,6 +713,22 @@ def main():
                     fullscreen = not fullscreen
                     flags = pygame.OPENGL | pygame.DOUBLEBUF | (pygame.FULLSCREEN if fullscreen else 0)
                     pygame.display.set_mode((args.width, args.height), flags)
+                elif ev.key in (pygame.K_SLASH, pygame.K_F1):
+                    show_help = not show_help
+            elif ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 1:
+                mouse_dragging = True
+            elif ev.type == pygame.MOUSEBUTTONUP and ev.button == 1:
+                mouse_dragging = False
+            elif ev.type == pygame.MOUSEMOTION and mouse_dragging:
+                dx, dy = ev.rel
+                camera.azimuth -= dx * 0.005
+                camera.elevation = max(
+                    0.05, min(1.45, camera.elevation + dy * 0.005)
+                )
+            elif ev.type == pygame.MOUSEWHEEL:
+                camera.distance = max(
+                    2.0, min(25.0, camera.distance - ev.y * 0.6)
+                )
 
         keys = pygame.key.get_pressed()
         if keys[pygame.K_LEFT]:  camera.azimuth   -= dt * 1.4
@@ -572,9 +751,24 @@ def main():
         t = time.monotonic() - t0
         scenes[current].render(t, view, proj, sensitivity, hue)
 
-        # Overlay is drawn with a separate, ortho textured quad so pygame font
-        # output can land on the moderngl surface too. For simplicity here,
-        # we just print HUD stats to the window title at 2 Hz.
+        # UI overlays (textured quads, blended over the scene).
+        # Audio level meter — always visible, top-left. Confirms capture is live.
+        meter_overlay.update(build_meter_surface(
+            audio.bass, audio.mid, audio.treble, audio.beat
+        ))
+        mh = meter_overlay.size[1]
+        meter_overlay.draw(args.width, args.height, 14, args.height - mh - 14)
+
+        if show_help:
+            hw, hh = help_overlay.size
+            help_overlay.draw(args.width, args.height,
+                              args.width - hw - 20, args.height - hh - 20)
+        else:
+            nw, nh = hint_overlay.size
+            hint_overlay.draw(args.width, args.height,
+                              args.width - nw - 14, 14)
+
+        # HUD stats in the window title (updated at 2 Hz).
         if int(t * 2) != int((t - dt) * 2):
             pygame.display.set_caption(
                 f"Audio Viz · {current} · {clock.get_fps():.0f} fps · "

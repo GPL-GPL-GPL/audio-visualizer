@@ -25,3 +25,6 @@ node_modules/
 /scratch/
 /exports/
 *.log
+.claude/
+.claude-history/
+.codex/
